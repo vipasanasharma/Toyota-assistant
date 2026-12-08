@@ -4,49 +4,74 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Toyota Workplace Finance Assistant</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23EB0A1E'/%3E%3Ctext x='16' y='22' font-size='16' font-family='Arial' font-weight='700' fill='white' text-anchor='middle'%3E%C2%A5%3C/text%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <!-- ───────────────── Login screen ───────────────── -->
   <div id="login-screen" class="screen">
-    <button class="language-toggle" data-language-toggle data-language-control type="button">日本語</button>
-    <div class="login-container">
-      <div class="login-brand">
-        <h1>Workplace Finance Assistant</h1>
-        <p class="login-subtitle">Sign in with your demo profile to continue</p>
+    <section class="login-hero">
+      <div class="hero-top">
+        <span class="wordmark">TOYOTA <em>Workplace Finance</em></span>
+        <button class="language-toggle hero-lang" data-language-toggle data-language-control type="button">日本語</button>
       </div>
-      <div id="employee-list" class="employee-list" role="radiogroup" aria-label="Select employee profile">
-        <button class="emp-card" type="button" role="radio" aria-checked="false" data-employee-id="E1001">
-          <div class="avatar avatar-c0">AM</div><div class="emp-info"><span class="emp-name">Aiko Mori</span><span class="emp-role">Engineering</span></div>
-        </button>
-        <button class="emp-card" type="button" role="radio" aria-checked="false" data-employee-id="E1002">
-          <div class="avatar avatar-c1">KS</div><div class="emp-info"><span class="emp-name">Kenji Sato</span><span class="emp-role">Manufacturing</span></div>
-        </button>
-        <button class="emp-card" type="button" role="radio" aria-checked="false" data-employee-id="E1003">
-          <div class="avatar avatar-c2">YT</div><div class="emp-info"><span class="emp-name">Yui Tanaka</span><span class="emp-role">Finance</span></div>
-        </button>
+      <div class="hero-body">
+        <span class="hero-eyebrow">Employee benefits, answered by an AI agent</span>
+        <h1 class="hero-title">All your workplace finance in one conversation.</h1>
+        <p class="hero-copy">Shareholding association, corporate DC, RSUs and options, Workplace NISA and Zaikei, provided by NMR and connected securely through MCP.</p>
+        <ul class="hero-points">
+          <li><b>Agentic MCP</b><span>The agent picks the right NMR tools and checks every figure.</span></li>
+          <li><b>Provider-controlled</b><span>NMR enforces access switches, eligibility and audit on every call.</span></li>
+          <li><b>Private by design</b><span>Employees see only their own records. HR sees aggregates only.</span></li>
+        </ul>
       </div>
-    </div>
+      <div class="hero-foot">
+        <span class="provider-chip"><i></i>Connected to NMR Workplace Finance MCP</span>
+        <span class="hero-note">Demo · synthetic data</span>
+      </div>
+    </section>
+
+    <section class="login-panel-wrap">
+      <div class="login-container">
+        <div class="login-brand">
+          <h2>Workplace Finance Assistant</h2>
+          <p class="login-subtitle">Sign in with your demo profile to continue</p>
+        </div>
+        <div class="role-toggle" role="tablist" aria-label="Sign-in role">
+          <button type="button" role="tab" class="role-tab active" data-role="employee" aria-selected="true">Employee</button>
+          <button type="button" role="tab" class="role-tab" data-role="hr" aria-selected="false">HR admin</button>
+        </div>
+        <p class="role-hint" id="role-hint">Employees see only their own records, fetched live from NMR through MCP.</p>
+        <div id="employee-list" class="employee-list" role="radiogroup" aria-label="Select employee profile"></div>
+        <p class="login-foot">No password needed for this demo. Identity is attached server-side and is never chosen by the AI.</p>
+      </div>
+    </section>
   </div>
 
   <!-- ───────────────── Main chat screen ───────────────── -->
   <div id="chat-screen" class="screen hidden">
-    <!-- Sidebar rail -->
     <aside id="sidebar" class="sidebar" aria-label="Navigation">
       <div class="sidebar-header">
-        <span class="sidebar-title">Finance assistant</span>
-        <button class="language-toggle" data-language-toggle data-language-control type="button">日本語</button>
+        <span class="sidebar-title"><span class="wordmark-sm">TOYOTA</span><span>Finance assistant</span></span>
       </div>
       <button id="new-convo-btn" class="new-convo-btn">New conversation</button>
+      <button id="trace-toggle-btn" class="trace-toggle-btn" type="button" aria-pressed="true">Agent trace</button>
+      <div class="mcp-connection" id="mcp-connection">
+        <span class="conn-dot"></span>
+        <div><strong>NMR Workplace Finance MCP</strong><small id="mcp-connection-detail">Connecting…</small></div>
+      </div>
+      <div class="sidebar-section-label" id="service-list-label">My services</div>
+      <div id="service-list" class="service-list"></div>
       <div class="sidebar-spacer"></div>
       <div class="sidebar-user">
         <div class="avatar-sm" id="sidebar-avatar"></div>
         <div class="sidebar-user-info">
           <span class="sidebar-user-name" id="sidebar-name"></span>
           <span class="sidebar-user-role" id="sidebar-role"></span>
+          <span class="persona-badge" id="persona-badge"></span>
         </div>
         <button id="logout-btn" class="logout-btn" title="Sign out" aria-label="Sign out">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
@@ -54,7 +79,6 @@
       </div>
     </aside>
 
-    <!-- Mobile header -->
     <header id="mobile-header" class="mobile-header">
       <button id="mobile-menu-btn" class="mobile-menu-btn" aria-label="Open menu">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
@@ -63,18 +87,22 @@
       <button class="language-toggle" data-language-toggle data-language-control type="button">日本語</button>
     </header>
 
-    <!-- Chat area -->
     <main class="chat-main">
+      <div class="chat-topbar">
+        <div class="topbar-left"><span class="topbar-badge" id="topbar-badge">Employee view</span><span class="topbar-sub">Data from NMR · as of 26 Nov 2026</span></div>
+        <div class="topbar-right"><button class="language-toggle" data-language-toggle data-language-control type="button">日本語</button></div>
+      </div>
       <div class="chat-column" id="chat-column">
-        <!-- Empty state / messages -->
         <div id="empty-state" class="empty-state">
           <h2 id="greeting"></h2>
-          <p class="empty-subtitle">I can help you with your Toyota workplace finance benefits.</p>
+          <p class="empty-subtitle" id="empty-subtitle">I can help you with your Toyota workplace finance benefits.</p>
+          <div id="benefit-cards" class="benefit-cards hidden"></div>
+          <div id="hr-insights" class="hr-insights hidden"></div>
+          <div class="suggest-label">Try asking</div>
           <div id="suggestion-buttons" class="suggestion-buttons"></div>
         </div>
         <div id="messages" class="messages" role="log" aria-live="polite" aria-label="Chat messages"></div>
       </div>
-      <!-- Composer -->
       <div class="composer-wrapper">
         <div class="composer">
           <textarea id="input" placeholder="Ask about your benefits…" rows="1" aria-label="Message input"></textarea>
@@ -88,6 +116,20 @@
         <p class="footer-note">Demo with synthetic data. Not financial advice.</p>
       </div>
     </main>
+
+    <aside id="trace-panel" class="trace-panel" aria-label="Agent trace">
+      <div class="trace-header">
+        <div>
+          <span class="trace-eyebrow">AGENTIC MCP HARNESS</span>
+          <h3>Agent trace</h3>
+        </div>
+        <button id="trace-close-btn" class="trace-close" type="button" aria-label="Hide agent trace">×</button>
+      </div>
+      <div class="trace-legend">Route → select tools → call NMR MCP → verify figures → answer</div>
+      <div id="trace-runs" class="trace-runs">
+        <p class="trace-empty">Ask a question to see how the agent chooses NMR tools, calls them over MCP, and checks every figure.</p>
+      </div>
+    </aside>
   </div>
 
   <script src="language.js"></script>

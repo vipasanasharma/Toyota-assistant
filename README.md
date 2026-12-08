@@ -1,152 +1,109 @@
 # Toyota Workplace Finance Assistant
 
-An employee-facing chatbot that lets Toyota employees ask natural-language questions about their workplace finance benefits — stock ownership, corporate pension, financial wellness, trust & custody, and equity compensation.
+An AI assistant that lets Toyota **employees** ask about their own workplace-finance benefits and lets **HR** explore plan-level statistics. All data comes live from the provider **NMR** through its MCP server ([NMR-Finance](https://github.com/vipasanasharma/NMR-Finance)).
 
-The data comes from the **NMR Workplace Finance Platform** (an external MCP server). The assistant uses **Groq** (Llama 3.3 70B) as the LLM with tool calling, so it can dynamically query the finance platform and return accurate, formatted answers.
+It runs on **AWS Bedrock Claude Haiku** with an **agentic MCP harness**:
 
----
+```
+Question ─▶ Router (LLM picks the minimal NMR tool set + plan; keyword fallback)
+         ─▶ Executor (only the selected tools, parallel MCP calls, identity injected server-side)
+         ─▶ Verifier (every ¥ figure traced back to MCP results; one repair pass)
+         ─▶ Composer (English / 日本語, ¥ formatting)
+```
+
+Each stage streams to an **Agent trace** panel in the UI: the tools selected, each MCP call's latency and NMR request ID, NMR denials such as `SERVICE_ACCESS_DISABLED`, and the verification result.
+
+## Features
+
+- **Sign-in toggle:** Employee | HR admin, using demo profiles with no password.
+- **Employee home:** a live "my benefits" snapshot. It makes parallel MCP calls without the LLM and covers shareholding, Workplace NISA (with NISA account ID), corporate DC, equity vesting and Zaikei.
+- **HR home:** live plan cards and eligibility by plan. HR answers are aggregate-only, and requests about a named individual are declined.
+- **Full Japanese mode:** UI, suggestions and answers.
+- **Provider enforcement:** NMR, not the chatbot, makes every access decision (switches, eligibility, privacy).
 
 ## Quick start
 
-Requires **Python 3.11+**.
+Requires Python 3.11+ and a running NMR provider (start NMR-Finance first; it serves MCP at `:8000/mcp`).
 
 ```bash
-# 1. Clone and enter the project
-cd toyota-assistant
-
-# 2. Create a virtual environment (use python3.11 / py -3.11 if your default python is older)
-python -m venv .venv
-# Windows
-.venv\Scripts\activate
-# macOS / Linux
-source .venv/bin/activate
-
-# 3. Install dependencies
-pip install -r requirements.txt
-
-# 4. Configure
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt        # Windows: .venv\Scripts\pip ...
 cp .env.example .env
-# Edit .env and add your GROQ_API_KEY
-
-# 5. Configure the NMR connection (see below), then run the assistant
-uvicorn backend.main:app --reload --port 8001
+# Edit .env:
+#   NMR_JWT_SECRET = same value as NMR-Finance/backend/.env
+#   AWSACCESS_KEY_ID / AWSSECRET_KEY / AWS_REGION / AWS_MODEL for Bedrock
+.venv/bin/python -m uvicorn backend.main:app --port 8002
 ```
 
-Open **http://localhost:8000** in your browser. Pick a demo employee and start chatting.
+Open **http://127.0.0.1:8002**. To work without NMR, set `USE_MOCK_MCP=true` and `NMR_MCP_URL=http://127.0.0.1:9000/mcp` to use the built-in synthetic mock.
 
----
-
-## Connect your MCP server
-
-The NMR provider API hosts the MCP endpoint at `http://127.0.0.1:8000/mcp`.
-Start NMR first using the instructions in the NMR repository. Then configure this
-app's `.env`:
-
-```dotenv
-NMR_MCP_URL=http://127.0.0.1:8000/mcp
-NMR_TENANT_ID=toyota-demo
-NMR_JWT_SECRET=<same value as NMR/backend/.env>
-USE_MOCK_MCP=false
-```
-
-The Toyota adapter signs a short lived, read-only employee token and sends it
-through MCP. NMR validates it and applies the tenant master switch, service
-switch, employee eligibility, and audit policy on every tool call. The local
-demo mapping covers E1001-E1003 to NMR's EMP-001-EMP-003 records; provision or
-map any additional Toyota demo employees to NMR employee records before using
-them. Keep the shared signing secret server-side in both apps.
-
-That's it. The assistant discovers tools dynamically — if the MCP server exposes new or renamed tools, they will be picked up automatically without any code changes.
-
----
-
-## Configuration reference
-
-All configuration is via the `.env` file:
+## Configuration
 
 | Variable | Default | Description |
-|---|---|---|
-| `NMR_MCP_URL` | `http://127.0.0.1:8000/mcp` | Streamable HTTP endpoint hosted by NMR |
-| `NMR_MCP_TOKEN` | *(empty)* | Optional static MCP bearer token |
-| `NMR_TENANT_ID` | `toyota-demo` | NMR tenant used in employee JWTs |
-| `NMR_JWT_SECRET` | *(required for live NMR)* | Must match NMR's backend signing secret |
-| `GROQ_API_KEY` | *(required)* | API key from [console.groq.com](https://console.groq.com) |
-| `GROQ_MODEL` | `openai/gpt-oss-20b` | Groq model to use for chat |
-| `USE_MOCK_MCP` | `true` | Start the built-in mock MCP server for local dev |
-| `SESSION_SECRET` | *(default)* | Secret for signing session cookies |
+| --- | --- | --- |
+| `NMR_MCP_URL` | `http://127.0.0.1:8000/mcp` | NMR MCP endpoint |
+| `NMR_TENANT_ID` | `toyota-demo` | Tenant claim in signed tokens |
+| `NMR_JWT_SECRET` | *(required)* | Shared with NMR; signs short-lived employee and HR tokens |
+| `NMR_EMPLOYEE_E100x` | `EMP-00x` | Toyota → NMR participant mapping |
+| `NMR_HR_PRINCIPAL` | `corporate:toyota-hr` | HR identity for `hr_*` tools |
+| `AWSACCESS_KEY_ID`, `AWSSECRET_KEY` | *(required)* | Bedrock credentials (standard `AWS_ACCESS_KEY_ID` names also work) |
+| `AWS_REGION`, `AWS_MODEL` | `ap-south-1`, `global.anthropic.claude-haiku-5-5` | Bedrock region and model |
+| `USE_MOCK_MCP` | `false` | Start the synthetic mock MCP server on :9000 |
+| `SESSION_SECRET` | *(default)* | Session signing secret |
+| `MAX_TOOL_ITERATIONS` | `6` | Harness tool-loop limit |
 
----
+## Demo profiles
 
-## Architecture
+| Profile | NMR record | Enrolled services |
+| --- | --- | --- |
+| Aiko Mori · Engineering | EMP-001 | Shareholding, DC, equity, custody, wellness, NISA, Zaikei |
+| Kenji Sato · Manufacturing | EMP-002 | Shareholding, DC, equity, custody, wellness, NISA, Zaikei |
+| Yui Tanaka · Finance | EMP-003 | DC, equity, wellness, NISA (no shareholding, which demonstrates a provider denial) |
+| Toyota HR · Benefits Admin | `corporate:toyota-hr` | Aggregate plan statistics only |
 
-```
-Browser UI  →  Toyota backend (FastAPI, :8001)  →  Groq LLM + NMR MCP (:8000/mcp)
-```
+## Demo script
 
-- The browser only talks to the Toyota backend (`/api/*`). It never contacts Groq or MCP directly.
-- The backend acts as an MCP client and calls the Groq API for the LLM.
-- No API keys, MCP URLs, tool names, or raw tool output are ever sent to the browser.
-- Employee identity is managed server-side — the LLM cannot choose whose data to fetch.
+1. **Aiko:** "How many shares do I hold, and how much NISA quota is left?" The trace shows Shareholding + NISA tools, parallel MCP calls, and the verifier passing.
+2. **Yui:** "How many shares do I own?" NMR returns `INSUFFICIENT_PERMISSIONS`.
+3. In the NMR portal, turn **Workplace NISA** off and ask again. NISA is blocked while shares still answer. Turn it back on.
+4. **HR:** "How many RSUs and options vest in the next 6 months, by month?" Then ask "Show me Aiko Mori's NISA balance", which is declined.
+5. Switch to **日本語** and ask the same questions.
 
----
+## API
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/employees` | Employee and HR demo profiles |
+| `POST` | `/api/login` / `/api/logout` | Start or end a session |
+| `GET` | `/api/me` | Current profile (with persona) |
+| `GET` | `/api/me/overview` | Employee benefit snapshot (direct MCP calls) |
+| `GET` | `/api/hr/overview` | HR plan overview (direct MCP call) |
+| `GET` | `/api/mcp-catalog` | Tools the harness may use for this persona |
+| `GET` | `/api/suggestions` | Persona-specific starter questions (en / ja) |
+| `POST` | `/api/chat` | Chat via SSE (`status`, `trace`, `token`, `error`, `done`) |
+| `POST` | `/api/new-conversation` | Clear history |
+| `GET` | `/api/health` | MCP reachability, tool count, model |
 
 ## Project structure
 
 ```
-toyota-assistant/
-  backend/
-    main.py            # FastAPI app, routes, static serving
-    mcp_client.py      # MCP connection, tool discovery, schema conversion
-    llm.py             # Groq client + agent loop
-    sessions.py        # Demo employees + session handling
-    config.py          # Environment configuration
-  mock_nmr_mcp/
-    server.py          # Built-in mock MCP server with synthetic data
-  frontend/
-    index.html         # Single-page app
-    styles.css         # Responsive styles with dark mode
-    app.js             # Client-side logic
-  .env.example
-  requirements.txt
-  README.md
+backend/
+  main.py          FastAPI app, routes, personas, overview endpoints
+  harness.py       Agentic MCP harness (router, executor, verifier, composer)
+  llm_provider.py  AWS Bedrock Converse client with tool use
+  mcp_client.py    MCP client: discovery, tool metadata, employee/HR token signing
+  sessions.py      Demo profiles and in-memory sessions
+  config.py        Environment configuration
+  llm.py           Compatibility shim (re-exports harness.run)
+mock_nmr_mcp/      Synthetic stand-alone mock MCP server
+frontend/          index.html, styles.css, app.js, language.js (EN/JA)
 ```
-
----
-
-## API endpoints
-
-| Method | Path | Description |
-|---|---|---|
-| `POST` | `/api/login` | Log in as a demo employee |
-| `POST` | `/api/logout` | Log out |
-| `GET` | `/api/me` | Get current employee info |
-| `GET` | `/api/health` | Health check (MCP reachable, tools count) |
-| `GET` | `/api/suggestions` | Starter questions |
-| `GET` | `/api/employees` | List demo employees |
-| `POST` | `/api/chat` | Chat (SSE stream) |
-| `POST` | `/api/new-conversation` | Clear conversation history |
-
----
-
-## Demo employees
-
-| ID | Name | Role |
-|---|---|---|
-| E1001 → EMP-001 | Aiko Mori | Engineering |
-| E1002 → EMP-002 | Kenji Sato | Manufacturing |
-| E1003 → EMP-003 | Yui Tanaka | Finance |
-
----
 
 ## Security notes
 
-- Employee identity is injected server-side. The LLM never sees or controls the `employee_id` parameter.
-- API keys and MCP tokens are never sent to the browser.
-- Tool names and raw JSON responses are never exposed in the UI.
-- The system prompt instructs the LLM to refuse requests about other employees.
+- The browser talks only to this backend. It never sees AWS keys, MCP URLs, tokens or raw tool output.
+- Identity and auth parameters are stripped from tool schemas shown to the LLM and injected server-side.
+- Employee tokens are read-only (`read:finance`). HR tokens are `corporate_admin` with `plan:read`. Both expire after 10 minutes.
+- NMR enforces switches, eligibility and aggregate-only privacy on every call.
 
----
-
-## License
-
-Internal use only. © Toyota Motor Corporation.
+Demo only, with synthetic data. Not financial advice.

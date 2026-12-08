@@ -1,4 +1,4 @@
-"""Demo employee catalogue and lightweight server-side session store."""
+"""Demo profiles (employees and HR) and a lightweight server-side session store."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 # ---------------------------------------------------------------------------
-# Demo employees
+# Demo profiles
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -19,18 +19,24 @@ class Employee:
     role: str
     initials: str
     allowed_services: tuple[str, ...]
+    persona: str = "employee"  # "employee" or "hr"
 
 
 DEMO_EMPLOYEES: list[Employee] = [
     Employee("E1001", "Aiko Mori", "Aiko", "Engineering", "AM",
-             ("stock", "pension", "wellness", "custody", "equity")),
+             ("stock", "pension", "wellness", "custody", "equity", "nisa", "zaikei")),
     Employee("E1002", "Kenji Sato", "Kenji", "Manufacturing", "KS",
-             ("stock", "pension", "wellness", "custody", "equity")),
+             ("stock", "pension", "wellness", "custody", "equity", "nisa", "zaikei")),
     Employee("E1003", "Yui Tanaka", "Yui", "Finance", "YT",
-             ("pension", "wellness", "equity")),
+             ("pension", "wellness", "equity", "nisa")),
 ]
 
-EMPLOYEES_BY_ID: dict[str, Employee] = {e.employee_id: e for e in DEMO_EMPLOYEES}
+DEMO_HR: list[Employee] = [
+    Employee("HR001", "Toyota HR · Benefits Admin", "Benefits team", "Human Resources", "HR",
+             ("stock", "pension", "wellness", "equity", "nisa", "zaikei"), persona="hr"),
+]
+
+EMPLOYEES_BY_ID: dict[str, Employee] = {e.employee_id: e for e in DEMO_EMPLOYEES + DEMO_HR}
 
 # ---------------------------------------------------------------------------
 # Session store (in-memory – fine for a demo)
@@ -48,7 +54,7 @@ _sessions: dict[str, Session] = {}
 
 
 def create_session(employee_id: str) -> Session:
-    """Create a new session for the given employee and return it."""
+    """Create a new session for the given profile and return it."""
     sid = secrets.token_urlsafe(32)
     session = Session(session_id=sid, employee_id=employee_id)
     _sessions[sid] = session

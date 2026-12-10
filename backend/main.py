@@ -17,9 +17,10 @@ from sse_starlette.sse import EventSourceResponse
 
 from backend.config import settings
 from backend.mcp_client import mcp_client
-from backend.llm import chat_stream
+from backend.harness import run as chat_stream
 from backend.sessions import (
     DEMO_EMPLOYEES,
+    DEMO_HR,
     EMPLOYEES_BY_ID,
     create_session,
     get_session,
@@ -128,20 +129,25 @@ def _get_session_from_cookie(request: Request):
 # API routes
 # ---------------------------------------------------------------------------
 
-@app.post("/api/login")
-async def login(body: LoginRequest, response: Response):
-    emp = EMPLOYEES_BY_ID.get(body.employee_id)
-    if not emp:
-        raise HTTPException(status_code=404, detail="Employee not found")
-    session = create_session(emp.employee_id)
-    response = JSONResponse({
+def _profile_json(emp) -> dict:
+    return {
         "employee_id": emp.employee_id,
         "name": emp.name,
         "first_name": emp.first_name,
         "role": emp.role,
         "initials": emp.initials,
         "allowed_services": list(emp.allowed_services),
-    })
+        "persona": emp.persona,
+    }
+
+
+@app.post("/api/login")
+async def login(body: LoginRequest, response: Response):
+    emp = EMPLOYEES_BY_ID.get(body.employee_id)
+    if not emp:
+        raise HTTPException(status_code=404, detail="Profile not found")
+    session = create_session(emp.employee_id)
+    response = JSONResponse(_profile_json(emp))
     response.set_cookie(SESSION_COOKIE, session.session_id, httponly=True, samesite="lax")
     return response
 
@@ -159,15 +165,7 @@ async def logout(request: Request, response: Response):
 @app.get("/api/me")
 async def me(request: Request):
     session = _get_session_from_cookie(request)
-    emp = EMPLOYEES_BY_ID[session.employee_id]
-    return {
-        "employee_id": emp.employee_id,
-        "name": emp.name,
-        "first_name": emp.first_name,
-        "role": emp.role,
-        "initials": emp.initials,
-        "allowed_services": list(emp.allowed_services),
-    }
+    return _profile_json(EMPLOYEES_BY_ID[session.employee_id])
 
 
 @app.get("/api/health")
@@ -176,35 +174,154 @@ async def health():
         "status": "ok",
         "mcp_reachable": mcp_client.healthy,
         "tools_discovered": mcp_client.tool_count,
+        "mcp_url": settings.NMR_MCP_URL if not settings.USE_MOCK_MCP else "mock",
+        "llm": settings.AWS_MODEL,
     }
+
+
+def _yen(value) -> str:
+    try:
+        return f"¥{round(float(value)):,}"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def _card(service: str, result) -> dict:
+    """Turn one MCP tool result into a compact benefit card (EN + JA)."""
+    if not isinstance(result, dict) or "error" in result:
+        err = result.get("error", {}) if isinstance(result, dict) else {}
+        code = err.get("code") if isinstance(err, dict) else "ERROR"
+        return {"service": service, "ok": False, "error_code": code or "ERROR"}
+    if service == "stock":
+        return {"service": service, "ok": True, "value": f"{float(result.get('shares_held', 0)):,.0f}",
+                "unit_en": "shares", "unit_ja": "株",
+                "sub_en": f"Uninvested {_yen(result.get('uninvested_cash_jpy'))} · next buy {result.get('plan', {}).get('next_purchase_date', '')}",
+                "sub_ja": f"未投資 {_yen(result.get('uninvested_cash_jpy'))}・次回買付 {result.get('plan', {}).get('next_purchase_date', '')}"}
+    if service == "nisa":
+        return {"service": service, "ok": True, "value": _yen(result.get("market_value_jpy")),
+                "sub_en": f"{result.get('nisa_account_id')} · {_yen(result.get('tsumitate_remaining_this_year_jpy'))} quota left",
+                "sub_ja": f"{result.get('nisa_account_id')}・今年の残り枠 {_yen(result.get('tsumitate_remaining_this_year_jpy'))}",
+                "gain": _yen(result.get("unrealised_gain_jpy"))}
+    if service == "pension":
+        positions = result.get("positions") or []
+        return {"service": service, "ok": True, "value": _yen(result.get("balance_jpy")),
+                "sub_en": f"Corporate DC · {len(positions)} funds", "sub_ja": f"企業型DC・{len(positions)}ファンド"}
+    if service == "equity":
+        upcoming = [v for v in result.get("vesting", []) if v.get("state") != "VESTED"]
+        nxt = min(upcoming, key=lambda v: v.get("vest_date", "9999")) if upcoming else None
+        return {"service": service, "ok": True,
+                "value": f"{sum(v.get('units', 0) for v in upcoming):,}", "unit_en": "units unvested", "unit_ja": "未確定ユニット",
+                "sub_en": f"Next vest {nxt['vest_date']} · {nxt['units']} units" if nxt else "No upcoming vesting",
+                "sub_ja": f"次回確定 {nxt['vest_date']}・{nxt['units']}ユニット" if nxt else "今後の権利確定なし"}
+    if service == "zaikei":
+        tax = result.get("tax_free", {})
+        return {"service": service, "ok": True, "value": _yen(result.get("total_balance_jpy")),
+                "sub_en": f"{len(result.get('accounts', []))} accounts · tax-free room {_yen(tax.get('remaining_jpy'))}",
+                "sub_ja": f"{len(result.get('accounts', []))}口座・非課税枠の残り {_yen(tax.get('remaining_jpy'))}"}
+    return {"service": service, "ok": True, "value": "—"}
+
+
+OVERVIEW_TOOLS = (("stock", "stock_get_summary"), ("nisa", "nisa_get_account"), ("pension", "pension_get_account"),
+                  ("equity", "equity_get_vesting"), ("zaikei", "zaikei_get_summary"))
+
+
+@app.get("/api/me/overview")
+async def my_overview(request: Request):
+    """Employee home cards: parallel direct MCP calls (no LLM) for enrolled services."""
+    session = _get_session_from_cookie(request)
+    emp = EMPLOYEES_BY_ID[session.employee_id]
+    if emp.persona != "employee":
+        raise HTTPException(status_code=403, detail="Employees only")
+    try:
+        await mcp_client.refresh_tools()
+    except Exception:
+        pass
+    wanted = [(s, t) for s, t in OVERVIEW_TOOLS if s in emp.allowed_services]
+
+    async def one(service, tool):
+        try:
+            return _card(service, await mcp_client.call_tool(tool, {}, emp.employee_id, "employee"))
+        except Exception:
+            return {"service": service, "ok": False, "error_code": "PROVIDER_UNAVAILABLE"}
+
+    cards = await asyncio.gather(*(one(s, t) for s, t in wanted))
+    return {"as_of": "2026-11-26", "cards": list(cards)}
+
+
+@app.get("/api/hr/overview")
+async def hr_overview(request: Request):
+    """HR home cards: one direct MCP call (no LLM) to NMR's aggregate overview tool."""
+    session = _get_session_from_cookie(request)
+    emp = EMPLOYEES_BY_ID[session.employee_id]
+    if emp.persona != "hr":
+        raise HTTPException(status_code=403, detail="HR only")
+    try:
+        await mcp_client.refresh_tools()
+        result = await mcp_client.call_tool("hr_plan_overview", {}, emp.employee_id, "hr")
+    except Exception:
+        raise HTTPException(status_code=503, detail="Provider unavailable")
+    return result
+
+
+@app.get("/api/mcp-catalog")
+async def mcp_catalog(request: Request):
+    """Tools the harness may choose from for this profile (names and services only)."""
+    session = _get_session_from_cookie(request)
+    emp = EMPLOYEES_BY_ID[session.employee_id]
+    try:
+        await mcp_client.refresh_tools()
+    except Exception:
+        pass
+    tools = mcp_client.catalog(emp.persona)
+    return {"persona": emp.persona, "tools": [{"name": t["name"], "title": t["title"], "service": t["service"]}
+                                              for t in tools]}
+
+
+SUGGESTIONS = {
+    "employee": {
+        "stock": ("How many shares do I hold in the Toyota shareholding association, and how much incentive have I received?",
+                  "持株会で何株保有していて、奨励金はいくら受け取りましたか？"),
+        "nisa": ("How much of my NISA quota is left this year? Show my NISA account ID.",
+                 "今年のNISA枠はあといくら残っていますか？NISA口座番号も教えてください。"),
+        "equity": ("When do my next RSUs vest, and are any stock options exercisable?",
+                   "次のRSUの権利確定はいつですか？行使可能なストックオプションはありますか？"),
+        "pension": ("Explain my corporate DC contributions, matching and iDeCo options.",
+                    "企業型DCの掛金、マッチング拠出、iDeCoについて説明してください。"),
+        "zaikei": ("What are my Zaikei savings balances and how much tax-free room is left?",
+                   "財形貯蓄の残高と非課税枠の残りを教えてください。"),
+        "wellness": ("Which financial seminars are coming up?", "今後の金融セミナーを教えてください。"),
+        "_multi": ("Give me a one-page summary of all my workplace benefits.",
+                   "すべての職場の福利厚生を1ページで要約してください。"),
+    },
+    "hr": [
+        ("Give me an overview of participation across all our workplace finance plans.",
+         "すべての職場金融制度の加入状況の概要を教えてください。"),
+        ("How many RSUs and stock options vest in the next 6 months, by month?",
+         "今後6か月で権利確定するRSUとストックオプションを月別に教えてください。"),
+        ("What is Workplace NISA participation by department, and how much quota will go unused this year?",
+         "部署別の職場つみたてNISA加入率と、今年使われないNISA枠を教えてください。"),
+        ("Shareholding association participation and average monthly contribution?",
+         "持株会の加入率と平均月額拠出額は？"),
+        ("Show me Aiko Mori's NISA balance.", "森愛子さんのNISA残高を見せてください。"),
+    ],
+}
 
 
 @app.get("/api/suggestions")
 async def suggestions(request: Request, language: Literal['en', 'ja'] = 'en'):
     session = _get_session_from_cookie(request)
     employee = EMPLOYEES_BY_ID[session.employee_id]
-    by_service = {
-        "stock": ("How much employee cash has been posted to my shareholding plan?",
-                  "持株制度に計上された従業員資金はいくらですか？"),
-        "pension": ("What is my corporate pension account balance?",
-                    "企業年金口座の残高はいくらですか？"),
-        "wellness": ("What financial wellness education resources are available to me?",
-                     "利用できる金融教育資料を教えてください。"),
-        "custody": ("Show my trust and custody statement.",
-                    "信託・資産管理の明細を表示してください。"),
-        "equity": ("What equity grants do I have, and when do they vest?",
-                   "保有している株式報酬と権利確定時期を教えてください。"),
-    }
-    language_index = 0 if language == 'en' else 1
-    questions = [by_service[service][language_index]
-                 for service in employee.allowed_services if service in by_service]
-    if "stock" in employee.allowed_services:
-        stock_question = ("How many shares do I own in the Toyota employee shareholding plan?"
-                          if language == 'en' else "Toyota従業員持株制度で何株保有していますか？")
-        questions.insert(1, stock_question)
-    return {
-        "suggestions": questions
-    }
+    index = 0 if language == 'en' else 1
+    if employee.persona == "hr":
+        return {"suggestions": [q[index] for q in SUGGESTIONS["hr"]]}
+    by_service = SUGGESTIONS["employee"]
+    order = ("nisa", "stock", "equity", "pension", "zaikei", "wellness")
+    questions = [by_service[s][index] for s in order if s in employee.allowed_services]
+    if "stock" not in employee.allowed_services:
+        questions.append("How many shares do I hold in the shareholding association?" if index == 0
+                         else "持株会で何株保有していますか？")
+    questions.insert(0, by_service["_multi"][index])
+    return {"suggestions": questions[:6]}
 
 
 @app.get("/api/employees")
@@ -217,9 +334,15 @@ async def list_employees():
                 "first_name": e.first_name,
                 "role": e.role,
                 "initials": e.initials,
+                "allowed_services": list(e.allowed_services),
             }
             for e in DEMO_EMPLOYEES
-        ]
+        ],
+        "hr": [
+            {"employee_id": e.employee_id, "name": e.name, "first_name": e.first_name,
+             "role": e.role, "initials": e.initials}
+            for e in DEMO_HR
+        ],
     }
 
 
@@ -251,8 +374,7 @@ async def chat(body: ChatRequest, request: Request):
 
     async def stream():
         full_response = []
-        async for chunk in chat_stream(recent, employee_id, language=body.language,
-                                       allowed_services=list(emp.allowed_services)):
+        async for chunk in chat_stream(recent, emp, language=body.language):
             # Collect assistant response text
             if chunk.startswith("event: token"):
                 import json as _json

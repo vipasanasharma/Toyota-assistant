@@ -37,6 +37,7 @@ class MCPClient:
         self._groq_tools: list[dict] = []       # Groq/OpenAI function schemas
         self._tool_names: set[str] = set()
         self._tool_identity_param: dict[str, str] = {}  # tool_name -> original identity param name
+        self._tool_meta: dict[str, dict] = {}            # tool_name -> {service, audience, title, description}
         self._last_refresh: float = 0
         self._lock = asyncio.Lock()
         self._healthy = False
@@ -87,7 +88,16 @@ class MCPClient:
                     self._tool_names = {t.name for t in raw_tools}
                     self._tool_identity_param = {}
                     groq_tools = []
+                    self._tool_meta = {}
                     for t in raw_tools:
+                        meta = dict(getattr(t, "meta", None) or {})
+                        self._tool_meta[t.name] = {
+                            "name": t.name,
+                            "title": getattr(t, "title", None) or t.name,
+                            "description": t.description or "",
+                            "service": meta.get("service") or t.name.split("_")[0],
+                            "audience": meta.get("audience") or ("hr" if t.name.startswith("hr_") else "employee"),
+                        }
                         schema, id_param = self._mcp_to_groq_schema(t)
                         groq_tools.append(schema)
                         if id_param:
@@ -98,15 +108,29 @@ class MCPClient:
 
     # -- tool execution ------------------------------------------------------
 
-    async def call_tool(self, tool_name: str, arguments: dict[str, Any], employee_id: str) -> Any:
-        """Call a tool on the MCP server, injecting employee_id."""
+    def catalog(self, persona: str = "employee") -> list[dict]:
+        """Tool catalogue for the harness router, filtered by persona (employee or hr)."""
+        return [m for m in self._tool_meta.values() if m["audience"] == persona]
+
+    def tools_for(self, names: list[str]) -> list[dict]:
+        """LLM-ready schemas for a subset of tools (identity/auth params stripped)."""
+        wanted = set(names)
+        return [t for t in self._groq_tools if t["function"]["name"] in wanted]
+
+    def meta(self, tool_name: str) -> dict:
+        return self._tool_meta.get(tool_name, {"name": tool_name, "title": tool_name, "service": "other",
+                                               "audience": "employee", "description": ""})
+
+    async def call_tool(self, tool_name: str, arguments: dict[str, Any], employee_id: str,
+                        persona: str = "employee") -> Any:
+        """Call a tool on the MCP server, injecting the server-side identity."""
         # Inject identity into argument if the tool schema declared an identity param
         arguments = dict(arguments)
         id_param = self._tool_identity_param.get(tool_name)
         if id_param:
             arguments[id_param] = employee_id
 
-        headers = self._auth_headers(employee_id)
+        headers = self._auth_headers(employee_id, persona)
         if settings.NMR_JWT_SECRET:
             arguments["auth_token"] = headers["Authorization"]
         try:
@@ -176,9 +200,18 @@ class MCPClient:
     # -- helpers -------------------------------------------------------------
 
     @staticmethod
-    def _auth_headers(employee_id: str | None = None) -> dict[str, str]:
+    def _auth_headers(employee_id: str | None = None, persona: str = "employee") -> dict[str, str]:
         headers: dict[str, str] = {}
-        if employee_id and settings.NMR_JWT_SECRET:
+        if persona == "hr" and settings.NMR_JWT_SECRET:
+            now = datetime.now(timezone.utc)
+            token = jwt.encode({
+                "iss": "nmr-demo", "aud": "nmr-workplace-api",
+                "sub": settings.HR_PRINCIPAL, "role": "corporate_admin",
+                "scopes": ["plan:read"], "tenant_id": settings.NMR_TENANT_ID,
+                "iat": now, "nbf": now, "exp": now + timedelta(minutes=10),
+            }, settings.NMR_JWT_SECRET, algorithm="HS256")
+            headers["Authorization"] = f"Bearer {token}"
+        elif employee_id and settings.NMR_JWT_SECRET:
             provider_employee_id = settings.NMR_API_EMPLOYEE_MAP.get(employee_id, employee_id)
             now = datetime.now(timezone.utc)
             token = jwt.encode({
